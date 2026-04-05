@@ -79,6 +79,7 @@ use codex_app_server_protocol::TurnCompletedNotification;
 use codex_app_server_protocol::TurnInterruptParams;
 use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnSteerParams;
+use codex_app_server_protocol::TurnSteerPopLatestParams;
 use codex_app_server_protocol::WindowsSandboxSetupStartParams;
 use codex_login::default_client::CODEX_INTERNAL_ORIGINATOR_OVERRIDE_ENV_VAR;
 use tokio::process::Command;
@@ -719,6 +720,15 @@ impl McpProcess {
     ) -> anyhow::Result<i64> {
         let params = Some(serde_json::to_value(params)?);
         self.send_request("turn/steer", params).await
+    }
+
+    /// Send a `turn/steer/popLatest` JSON-RPC request (v2).
+    pub async fn send_turn_steer_pop_latest_request(
+        &mut self,
+        params: TurnSteerPopLatestParams,
+    ) -> anyhow::Result<i64> {
+        let params = Some(serde_json::to_value(params)?);
+        self.send_request("turn/steer/popLatest", params).await
     }
 
     /// Send a `review/start` JSON-RPC request (v2).

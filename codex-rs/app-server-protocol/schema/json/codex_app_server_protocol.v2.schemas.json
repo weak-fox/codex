@@ -1592,6 +1592,30 @@
             },
             "method": {
               "enum": [
+                "turn/steer/popLatest"
+              ],
+              "title": "Turn/steer/popLatestRequestMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/TurnSteerPopLatestParams"
+            }
+          },
+          "required": [
+            "id",
+            "method",
+            "params"
+          ],
+          "title": "Turn/steer/popLatestRequest",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/RequestId"
+            },
+            "method": {
+              "enum": [
                 "turn/interrupt"
               ],
               "title": "Turn/interruptRequestMethod",
@@ -12541,6 +12565,48 @@
         "threadId"
       ],
       "title": "TurnSteerParams",
+      "type": "object"
+    },
+    "TurnSteerPopLatestOutcome": {
+      "enum": [
+        "popped",
+        "none"
+      ],
+      "type": "string"
+    },
+    "TurnSteerPopLatestParams": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "properties": {
+        "expectedTurnId": {
+          "description": "Required active turn id precondition. The request fails when it does not match the currently active turn.",
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "expectedTurnId",
+        "threadId"
+      ],
+      "title": "TurnSteerPopLatestParams",
+      "type": "object"
+    },
+    "TurnSteerPopLatestResponse": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "properties": {
+        "outcome": {
+          "$ref": "#/definitions/TurnSteerPopLatestOutcome"
+        },
+        "turnId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "outcome",
+        "turnId"
+      ],
+      "title": "TurnSteerPopLatestResponse",
       "type": "object"
     },
     "TurnSteerResponse": {

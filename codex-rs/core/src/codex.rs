@@ -238,6 +238,19 @@ impl SteerInputError {
     }
 }
 
+#[derive(Debug, PartialEq)]
+pub enum PendingSteerPopError {
+    NoActiveTurn,
+    ExpectedTurnMismatch { expected: String, actual: String },
+    ActiveTurnNotSteerable { turn_kind: NonSteerableTurnKind },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PendingSteerPopOutcome {
+    Popped,
+    None,
+}
+
 /// Notes from the previous real user turn.
 ///
 /// Conceptually this is the same role that `previous_model` used to fill, but
@@ -4074,9 +4087,55 @@ impl Session {
         }
 
         let mut turn_state = active_turn.turn_state.lock().await;
-        turn_state.push_pending_input(input.into());
+        turn_state.push_pending_steer_input(input.into());
         turn_state.accept_mailbox_delivery_for_current_turn();
         Ok(active_turn_id.clone())
+    }
+
+    pub async fn pop_latest_pending_steer(
+        &self,
+        expected_turn_id: Option<&str>,
+    ) -> Result<(String, PendingSteerPopOutcome), PendingSteerPopError> {
+        let mut active = self.active_turn.lock().await;
+        let Some(active_turn) = active.as_mut() else {
+            return Err(PendingSteerPopError::NoActiveTurn);
+        };
+
+        let Some((active_turn_id, _)) = active_turn.tasks.first() else {
+            return Err(PendingSteerPopError::NoActiveTurn);
+        };
+
+        if let Some(expected_turn_id) = expected_turn_id
+            && expected_turn_id != active_turn_id
+        {
+            return Err(PendingSteerPopError::ExpectedTurnMismatch {
+                expected: expected_turn_id.to_string(),
+                actual: active_turn_id.clone(),
+            });
+        }
+
+        match active_turn.tasks.first().map(|(_, task)| task.kind) {
+            Some(crate::state::TaskKind::Regular) => {}
+            Some(crate::state::TaskKind::Review) => {
+                return Err(PendingSteerPopError::ActiveTurnNotSteerable {
+                    turn_kind: NonSteerableTurnKind::Review,
+                });
+            }
+            Some(crate::state::TaskKind::Compact) => {
+                return Err(PendingSteerPopError::ActiveTurnNotSteerable {
+                    turn_kind: NonSteerableTurnKind::Compact,
+                });
+            }
+            None => return Err(PendingSteerPopError::NoActiveTurn),
+        }
+
+        let mut turn_state = active_turn.turn_state.lock().await;
+        let outcome = if turn_state.pop_latest_pending_steer() {
+            PendingSteerPopOutcome::Popped
+        } else {
+            PendingSteerPopOutcome::None
+        };
+        Ok((active_turn_id.clone(), outcome))
     }
 
     /// Returns the input if there was no task running to inject into.
@@ -4145,6 +4204,7 @@ impl Session {
         self.mailbox_rx.lock().await.has_pending_trigger_turn()
     }
 
+    #[cfg(test)]
     pub async fn prepend_pending_input(&self, input: Vec<ResponseInputItem>) -> Result<(), ()> {
         let mut active = self.active_turn.lock().await;
         match active.as_mut() {
@@ -4157,14 +4217,37 @@ impl Session {
         }
     }
 
+    async fn prepend_pending_input_entries(
+        &self,
+        input: Vec<crate::state::PendingInput>,
+    ) -> Result<(), ()> {
+        let mut active = self.active_turn.lock().await;
+        match active.as_mut() {
+            Some(at) => {
+                let mut ts = at.turn_state.lock().await;
+                ts.prepend_pending_input_entries(input);
+                Ok(())
+            }
+            None => Err(()),
+        }
+    }
+
     pub async fn get_pending_input(&self) -> Vec<ResponseInputItem> {
+        self.get_pending_input_entries()
+            .await
+            .into_iter()
+            .map(|pending_input| pending_input.item)
+            .collect()
+    }
+
+    async fn get_pending_input_entries(&self) -> Vec<crate::state::PendingInput> {
         let (pending_input, accepts_mailbox_delivery) = {
             let mut active = self.active_turn.lock().await;
             match active.as_mut() {
                 Some(at) => {
                     let mut ts = at.turn_state.lock().await;
                     (
-                        ts.take_pending_input(),
+                        ts.take_pending_input_entries(),
                         ts.accepts_mailbox_delivery_for_current_turn(),
                     )
                 }
@@ -4179,7 +4262,7 @@ impl Session {
             mailbox_rx
                 .drain()
                 .into_iter()
-                .map(|mail| mail.to_response_input_item())
+                .map(|mail| crate::state::PendingInput::queued(mail.to_response_input_item()))
                 .collect::<Vec<_>>()
         };
         if pending_input.is_empty() {
@@ -6028,7 +6111,7 @@ pub(crate) async fn run_turn(
         // Note that pending_input would be something like a message the user
         // submitted through the UI while the model was running. Though the UI
         // may support this, the model might not.
-        let pending_input = sess.get_pending_input().await;
+        let pending_input = sess.get_pending_input_entries().await;
 
         let mut blocked_pending_input = false;
         let mut blocked_pending_input_contexts = Vec::new();
@@ -6037,7 +6120,7 @@ pub(crate) async fn run_turn(
         if !pending_input.is_empty() {
             let mut pending_input_iter = pending_input.into_iter();
             while let Some(pending_input_item) = pending_input_iter.next() {
-                match inspect_pending_input(&sess, &turn_context, pending_input_item).await {
+                match inspect_pending_input(&sess, &turn_context, pending_input_item.item).await {
                     PendingInputHookDisposition::Accepted(pending_input) => {
                         accepted_pending_input.push(*pending_input);
                     }
@@ -6046,7 +6129,9 @@ pub(crate) async fn run_turn(
                     } => {
                         let remaining_pending_input = pending_input_iter.collect::<Vec<_>>();
                         if !remaining_pending_input.is_empty() {
-                            let _ = sess.prepend_pending_input(remaining_pending_input).await;
+                            let _ = sess
+                                .prepend_pending_input_entries(remaining_pending_input)
+                                .await;
                             requeued_pending_input = true;
                         }
                         blocked_pending_input_contexts = additional_contexts;

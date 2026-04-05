@@ -1,0 +1,26 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "TurnSteerPopLatestOutcome": {
+      "enum": [
+        "popped",
+        "none"
+      ],
+      "type": "string"
+    }
+  },
+  "properties": {
+    "outcome": {
+      "$ref": "#/definitions/TurnSteerPopLatestOutcome"
+    },
+    "turnId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "outcome",
+    "turnId"
+  ],
+  "title": "TurnSteerPopLatestResponse",
+  "type": "object"
+}

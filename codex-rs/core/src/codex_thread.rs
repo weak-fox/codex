@@ -1,5 +1,7 @@
 use crate::agent::AgentStatus;
 use crate::codex::Codex;
+use crate::codex::PendingSteerPopError;
+use crate::codex::PendingSteerPopOutcome;
 use crate::codex::SteerInputError;
 use crate::config::ConstraintResult;
 use crate::file_watcher::WatchRegistration;
@@ -98,6 +100,16 @@ impl CodexThread {
         expected_turn_id: Option<&str>,
     ) -> Result<String, SteerInputError> {
         self.codex.steer_input(input, expected_turn_id).await
+    }
+
+    pub async fn pop_latest_pending_steer(
+        &self,
+        expected_turn_id: Option<&str>,
+    ) -> Result<(String, PendingSteerPopOutcome), PendingSteerPopError> {
+        self.codex
+            .session
+            .pop_latest_pending_steer(expected_turn_id)
+            .await
     }
 
     pub async fn set_app_server_client_info(

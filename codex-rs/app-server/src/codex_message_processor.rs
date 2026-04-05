@@ -171,6 +171,9 @@ use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::TurnSteerParams;
+use codex_app_server_protocol::TurnSteerPopLatestOutcome;
+use codex_app_server_protocol::TurnSteerPopLatestParams;
+use codex_app_server_protocol::TurnSteerPopLatestResponse;
 use codex_app_server_protocol::TurnSteerResponse;
 use codex_app_server_protocol::UserInput as V2UserInput;
 use codex_app_server_protocol::WindowsSandboxSetupCompletedNotification;
@@ -187,6 +190,8 @@ use codex_core::CodexThread;
 use codex_core::Cursor as RolloutCursor;
 use codex_core::ForkSnapshot;
 use codex_core::NewThread;
+use codex_core::PendingSteerPopError;
+use codex_core::PendingSteerPopOutcome;
 use codex_core::RolloutRecorder;
 use codex_core::SessionMeta;
 use codex_core::SteerInputError;
@@ -820,6 +825,10 @@ impl CodexMessageProcessor {
             }
             ClientRequest::TurnSteer { request_id, params } => {
                 self.turn_steer(to_connection_request_id(request_id), params)
+                    .await;
+            }
+            ClientRequest::TurnSteerPopLatest { request_id, params } => {
+                self.turn_steer_pop_latest(to_connection_request_id(request_id), params)
                     .await;
             }
             ClientRequest::TurnInterrupt { request_id, params } => {
@@ -6710,6 +6719,98 @@ impl CodexMessageProcessor {
                         "input must not be empty".to_string(),
                         None,
                     ),
+                };
+                let error = JSONRPCErrorError {
+                    code,
+                    message,
+                    data,
+                };
+                self.outgoing.send_error(request_id, error).await;
+            }
+        }
+    }
+
+    async fn turn_steer_pop_latest(
+        &self,
+        request_id: ConnectionRequestId,
+        params: TurnSteerPopLatestParams,
+    ) {
+        let (_, thread) = match self.load_thread(&params.thread_id).await {
+            Ok(v) => v,
+            Err(error) => {
+                self.outgoing.send_error(request_id, error).await;
+                return;
+            }
+        };
+
+        if params.expected_turn_id.is_empty() {
+            self.send_invalid_request_error(
+                request_id,
+                "expectedTurnId must not be empty".to_string(),
+            )
+            .await;
+            return;
+        }
+        self.outgoing
+            .record_request_turn_id(&request_id, &params.expected_turn_id)
+            .await;
+
+        match thread
+            .pop_latest_pending_steer(Some(&params.expected_turn_id))
+            .await
+        {
+            Ok((turn_id, outcome)) => {
+                let response = TurnSteerPopLatestResponse {
+                    turn_id,
+                    outcome: match outcome {
+                        PendingSteerPopOutcome::Popped => TurnSteerPopLatestOutcome::Popped,
+                        PendingSteerPopOutcome::None => TurnSteerPopLatestOutcome::NoPendingSteer,
+                    },
+                };
+                self.outgoing.send_response(request_id, response).await;
+            }
+            Err(err) => {
+                let (code, message, data) = match err {
+                    PendingSteerPopError::NoActiveTurn => (
+                        INVALID_REQUEST_ERROR_CODE,
+                        "no active turn to steer".to_string(),
+                        None,
+                    ),
+                    PendingSteerPopError::ExpectedTurnMismatch { expected, actual } => (
+                        INVALID_REQUEST_ERROR_CODE,
+                        format!("expected active turn id `{expected}` but found `{actual}`"),
+                        None,
+                    ),
+                    PendingSteerPopError::ActiveTurnNotSteerable { turn_kind } => {
+                        let message = match turn_kind {
+                            codex_protocol::protocol::NonSteerableTurnKind::Review => {
+                                "cannot steer a review turn".to_string()
+                            }
+                            codex_protocol::protocol::NonSteerableTurnKind::Compact => {
+                                "cannot steer a compact turn".to_string()
+                            }
+                        };
+                        let error = TurnError {
+                            message: message.clone(),
+                            codex_error_info: Some(
+                                AppServerCodexErrorInfo::ActiveTurnNotSteerable {
+                                    turn_kind: turn_kind.into(),
+                                },
+                            ),
+                            additional_details: None,
+                        };
+                        let data = match serde_json::to_value(error) {
+                            Ok(data) => Some(data),
+                            Err(error) => {
+                                tracing::error!(
+                                    ?error,
+                                    "failed to serialize active-turn-not-steerable turn error"
+                                );
+                                None
+                            }
+                        };
+                        (INVALID_REQUEST_ERROR_CODE, message, data)
+                    }
                 };
                 let error = JSONRPCErrorError {
                     code,

@@ -4069,6 +4069,34 @@ pub struct TurnSteerResponse {
     pub turn_id: String,
 }
 
+#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct TurnSteerPopLatestParams {
+    pub thread_id: String,
+    /// Required active turn id precondition. The request fails when it does not
+    /// match the currently active turn.
+    pub expected_turn_id: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub enum TurnSteerPopLatestOutcome {
+    Popped,
+    #[serde(rename = "none")]
+    #[ts(rename = "none")]
+    NoPendingSteer,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct TurnSteerPopLatestResponse {
+    pub turn_id: String,
+    pub outcome: TurnSteerPopLatestOutcome,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
@@ -8314,5 +8342,21 @@ mod tests {
         let serialized_without_override =
             serde_json::to_value(&without_override).expect("params should serialize");
         assert_eq!(serialized_without_override.get("serviceTier"), None);
+    }
+
+    #[test]
+    fn turn_steer_pop_latest_response_serializes_none_outcome() {
+        let response = TurnSteerPopLatestResponse {
+            turn_id: "turn_123".to_string(),
+            outcome: TurnSteerPopLatestOutcome::NoPendingSteer,
+        };
+
+        assert_eq!(
+            serde_json::to_value(response).expect("response should serialize"),
+            json!({
+                "turnId": "turn_123",
+                "outcome": "none",
+            })
+        );
     }
 }

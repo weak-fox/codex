@@ -846,6 +846,150 @@ async fn alt_up_edits_most_recent_queued_message() {
 }
 
 #[tokio::test]
+async fn ctrl_alt_up_requests_edit_for_latest_pending_steer() {
+    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    let thread_id = ThreadId::new();
+    chat.thread_id = Some(thread_id);
+    chat.bottom_pane.set_task_running(/*running*/ true);
+    chat.pending_steer_edit_binding = crate::key_hint::ctrl_alt(KeyCode::Up);
+    chat.bottom_pane
+        .set_pending_steer_edit_binding(crate::key_hint::ctrl_alt(KeyCode::Up));
+    chat.pending_steers
+        .push_back(pending_steer("first pending"));
+    chat.pending_steers
+        .push_back(pending_steer("second pending"));
+    chat.refresh_pending_input_preview();
+
+    chat.handle_key_event(KeyEvent::new(
+        KeyCode::Up,
+        KeyModifiers::CONTROL.union(KeyModifiers::ALT),
+    ));
+
+    assert_eq!(chat.bottom_pane.composer_text(), String::new());
+    assert_eq!(chat.pending_steers.len(), 2);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(AppEvent::EditLatestPendingSteer {
+            thread_id: seen_thread_id,
+        }) if seen_thread_id == thread_id
+    ));
+}
+
+#[tokio::test]
+async fn shift_right_requests_edit_for_latest_pending_steer_in_apple_terminal() {
+    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    let thread_id = ThreadId::new();
+    let terminal_info = TerminalInfo {
+        name: TerminalName::AppleTerminal,
+        term_program: None,
+        version: None,
+        term: None,
+        multiplexer: None,
+    };
+    chat.thread_id = Some(thread_id);
+    chat.bottom_pane.set_task_running(/*running*/ true);
+    chat.pending_steer_edit_binding =
+        pending_steer_edit_binding_for_terminal(terminal_info.clone());
+    chat.bottom_pane
+        .set_pending_steer_edit_binding(chat.pending_steer_edit_binding);
+    chat.queued_message_edit_binding = queued_message_edit_binding_for_terminal(terminal_info);
+    chat.bottom_pane
+        .set_queued_message_edit_binding(chat.queued_message_edit_binding);
+    chat.pending_steers
+        .push_back(pending_steer("pending steer"));
+    chat.queued_user_messages
+        .push_back(UserMessage::from("queued draft".to_string()));
+    chat.refresh_pending_input_preview();
+
+    chat.handle_key_event(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+
+    assert_eq!(chat.bottom_pane.composer_text(), String::new());
+    assert_eq!(chat.pending_steers.len(), 1);
+    assert_eq!(chat.queued_user_messages.len(), 1);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(AppEvent::EditLatestPendingSteer {
+            thread_id: seen_thread_id,
+        }) if seen_thread_id == thread_id
+    ));
+}
+
+#[tokio::test]
+async fn restore_latest_pending_steer_to_composer_edits_only_the_newest_pending_steer() {
+    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.pending_steers
+        .push_back(pending_steer("first pending"));
+    chat.pending_steers
+        .push_back(pending_steer("second pending"));
+
+    assert!(chat.restore_latest_pending_steer_to_composer());
+    assert_eq!(chat.bottom_pane.composer_text(), "second pending");
+    assert_eq!(chat.pending_steers.len(), 1);
+    assert_eq!(
+        chat.pending_steers.front().unwrap().user_message.text,
+        "first pending"
+    );
+}
+
+#[tokio::test]
+async fn queued_message_edit_shortcut_does_not_pop_pending_steers() {
+    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.queued_message_edit_binding = crate::key_hint::alt(KeyCode::Up);
+    chat.bottom_pane
+        .set_queued_message_edit_binding(crate::key_hint::alt(KeyCode::Up));
+    chat.bottom_pane.set_task_running(/*running*/ true);
+    chat.pending_steers
+        .push_back(pending_steer("pending steer"));
+    chat.queued_user_messages
+        .push_back(UserMessage::from("queued draft".to_string()));
+    chat.refresh_pending_input_preview();
+
+    chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+
+    assert_eq!(chat.bottom_pane.composer_text(), "queued draft");
+    assert_eq!(chat.pending_steers.len(), 1);
+    assert_eq!(
+        chat.pending_steers.front().unwrap().user_message.text,
+        "pending steer"
+    );
+}
+
+#[tokio::test]
+async fn shift_left_edits_queued_message_even_when_pending_steer_exists_in_apple_terminal() {
+    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    let terminal_info = TerminalInfo {
+        name: TerminalName::AppleTerminal,
+        term_program: None,
+        version: None,
+        term: None,
+        multiplexer: None,
+    };
+    chat.bottom_pane.set_task_running(/*running*/ true);
+    chat.pending_steer_edit_binding =
+        pending_steer_edit_binding_for_terminal(terminal_info.clone());
+    chat.bottom_pane
+        .set_pending_steer_edit_binding(chat.pending_steer_edit_binding);
+    chat.queued_message_edit_binding = queued_message_edit_binding_for_terminal(terminal_info);
+    chat.bottom_pane
+        .set_queued_message_edit_binding(chat.queued_message_edit_binding);
+    chat.pending_steers
+        .push_back(pending_steer("pending steer"));
+    chat.queued_user_messages
+        .push_back(UserMessage::from("queued draft".to_string()));
+    chat.refresh_pending_input_preview();
+
+    chat.handle_key_event(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+
+    assert_eq!(chat.bottom_pane.composer_text(), "queued draft");
+    assert_eq!(chat.pending_steers.len(), 1);
+    assert_eq!(chat.queued_user_messages.len(), 0);
+    assert_eq!(
+        chat.pending_steers.front().unwrap().user_message.text,
+        "pending steer"
+    );
+}
+
+#[tokio::test]
 async fn shift_left_edits_most_recent_queued_message_in_apple_terminal() {
     assert_shift_left_edits_most_recent_queued_message_for_terminal(TerminalInfo {
         name: TerminalName::AppleTerminal,
@@ -944,6 +1088,60 @@ fn queued_message_edit_binding_mapping_covers_special_terminals_and_tmux() {
             multiplexer: None,
         }),
         crate::key_hint::alt(KeyCode::Up)
+    );
+}
+
+#[test]
+fn pending_steer_edit_binding_mapping_covers_special_terminals_and_tmux() {
+    assert_eq!(
+        pending_steer_edit_binding_for_terminal(TerminalInfo {
+            name: TerminalName::AppleTerminal,
+            term_program: None,
+            version: None,
+            term: None,
+            multiplexer: None,
+        }),
+        crate::key_hint::shift(KeyCode::Right)
+    );
+    assert_eq!(
+        pending_steer_edit_binding_for_terminal(TerminalInfo {
+            name: TerminalName::WarpTerminal,
+            term_program: None,
+            version: None,
+            term: None,
+            multiplexer: None,
+        }),
+        crate::key_hint::shift(KeyCode::Right)
+    );
+    assert_eq!(
+        pending_steer_edit_binding_for_terminal(TerminalInfo {
+            name: TerminalName::VsCode,
+            term_program: None,
+            version: None,
+            term: None,
+            multiplexer: None,
+        }),
+        crate::key_hint::shift(KeyCode::Right)
+    );
+    assert_eq!(
+        pending_steer_edit_binding_for_terminal(TerminalInfo {
+            name: TerminalName::Iterm2,
+            term_program: None,
+            version: None,
+            term: None,
+            multiplexer: Some(Multiplexer::Tmux { version: None }),
+        }),
+        crate::key_hint::shift(KeyCode::Right)
+    );
+    assert_eq!(
+        pending_steer_edit_binding_for_terminal(TerminalInfo {
+            name: TerminalName::Iterm2,
+            term_program: None,
+            version: None,
+            term: None,
+            multiplexer: None,
+        }),
+        crate::key_hint::ctrl_alt(KeyCode::Up)
     );
 }
 

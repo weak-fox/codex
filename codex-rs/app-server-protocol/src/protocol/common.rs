@@ -390,6 +390,10 @@ client_request_definitions! {
         params: v2::TurnSteerParams,
         response: v2::TurnSteerResponse,
     },
+    TurnSteerPopLatest => "turn/steer/popLatest" {
+        params: v2::TurnSteerPopLatestParams,
+        response: v2::TurnSteerPopLatestResponse,
+    },
     TurnInterrupt => "turn/interrupt" {
         params: v2::TurnInterruptParams,
         response: v2::TurnInterruptResponse,

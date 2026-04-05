@@ -1050,7 +1050,7 @@ fn active_turn_steer_race(error: &TypedRequestError) -> Option<ActiveTurnSteerRa
     let TypedRequestError::Server { method, source } = error else {
         return None;
     };
-    if method != "turn/steer" {
+    if method != "turn/steer" && method != "turn/steer/popLatest" {
         return None;
     }
     if source.message == "no active turn to steer" {
@@ -4266,6 +4266,48 @@ impl App {
             }
             AppEvent::CodexOp(op) => {
                 self.submit_active_thread_op(app_server, op.into()).await?;
+            }
+            AppEvent::EditLatestPendingSteer { thread_id } => {
+                let Some(turn_id) = self.active_turn_id_for_thread(thread_id).await else {
+                    self.chat_widget
+                        .notify_latest_pending_steer_already_applied();
+                    return Ok(AppRunControl::Continue);
+                };
+
+                match app_server
+                    .turn_steer_pop_latest(thread_id, turn_id.clone())
+                    .await
+                {
+                    Ok(codex_app_server_protocol::TurnSteerPopLatestOutcome::Popped) => {
+                        if !self.chat_widget.restore_latest_pending_steer_to_composer() {
+                            self.chat_widget
+                                .notify_latest_pending_steer_already_applied();
+                        }
+                    }
+                    Ok(codex_app_server_protocol::TurnSteerPopLatestOutcome::NoPendingSteer) => {
+                        self.chat_widget
+                            .notify_latest_pending_steer_already_applied();
+                    }
+                    Err(error) => match active_turn_steer_race(&error) {
+                        Some(ActiveTurnSteerRace::Missing) => {
+                            if let Some(channel) = self.thread_event_channels.get(&thread_id) {
+                                let mut store = channel.store.lock().await;
+                                store.clear_active_turn_id();
+                            }
+                            self.chat_widget
+                                .notify_latest_pending_steer_already_applied();
+                        }
+                        Some(ActiveTurnSteerRace::ExpectedTurnMismatch { actual_turn_id }) => {
+                            if let Some(channel) = self.thread_event_channels.get(&thread_id) {
+                                let mut store = channel.store.lock().await;
+                                store.active_turn_id = Some(actual_turn_id);
+                            }
+                            self.chat_widget
+                                .notify_latest_pending_steer_already_applied();
+                        }
+                        None => return Err(error.into()),
+                    },
+                }
             }
             AppEvent::SubmitThreadOp { thread_id, op } => {
                 self.submit_thread_op(app_server, thread_id, op.into())
@@ -9809,6 +9851,23 @@ guardian_approval = true
             Some(ActiveTurnSteerRace::ExpectedTurnMismatch {
                 actual_turn_id: "turn-actual".to_string(),
             })
+        );
+    }
+
+    #[test]
+    fn active_turn_steer_race_accepts_pop_latest_method_name() {
+        let error = TypedRequestError::Server {
+            method: "turn/steer/popLatest".to_string(),
+            source: JSONRPCErrorError {
+                code: -32602,
+                message: "no active turn to steer".to_string(),
+                data: None,
+            },
+        };
+
+        assert_eq!(
+            active_turn_steer_race(&error),
+            Some(ActiveTurnSteerRace::Missing)
         );
     }
 

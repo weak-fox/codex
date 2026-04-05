@@ -4756,6 +4756,194 @@ async fn steer_input_returns_active_turn_id() {
 }
 
 #[tokio::test]
+async fn pop_latest_pending_steer_requires_active_turn() {
+    let (sess, _tc, _rx) = make_session_and_context_with_rx().await;
+
+    let err = sess
+        .pop_latest_pending_steer(/*expected_turn_id*/ None)
+        .await
+        .expect_err("popping without active turn should fail");
+
+    assert_eq!(err, PendingSteerPopError::NoActiveTurn);
+}
+
+#[tokio::test]
+async fn pop_latest_pending_steer_enforces_expected_turn_id() {
+    let (sess, tc, _rx) = make_session_and_context_with_rx().await;
+    sess.spawn_task(
+        Arc::clone(&tc),
+        vec![UserInput::Text {
+            text: "hello".to_string(),
+            text_elements: Vec::new(),
+        }],
+        NeverEndingTask {
+            kind: TaskKind::Regular,
+            listen_to_cancellation_token: false,
+        },
+    )
+    .await;
+
+    let err = sess
+        .pop_latest_pending_steer(Some("different-turn-id"))
+        .await
+        .expect_err("mismatched expected turn id should fail");
+
+    assert_eq!(
+        err,
+        PendingSteerPopError::ExpectedTurnMismatch {
+            expected: "different-turn-id".to_string(),
+            actual: tc.sub_id.clone(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn pop_latest_pending_steer_rejects_non_regular_turns() {
+    for (task_kind, turn_kind) in [
+        (TaskKind::Review, NonSteerableTurnKind::Review),
+        (TaskKind::Compact, NonSteerableTurnKind::Compact),
+    ] {
+        let (sess, _tc, _rx) = make_session_and_context_with_rx().await;
+        let turn_context = sess.new_default_turn_with_sub_id("turn".to_string()).await;
+        sess.spawn_task(
+            turn_context,
+            vec![UserInput::Text {
+                text: "hello".to_string(),
+                text_elements: Vec::new(),
+            }],
+            NeverEndingTask {
+                kind: task_kind,
+                listen_to_cancellation_token: true,
+            },
+        )
+        .await;
+
+        let err = sess
+            .pop_latest_pending_steer(/*expected_turn_id*/ None)
+            .await
+            .expect_err("popping a non-regular turn should fail");
+
+        assert_eq!(
+            err,
+            PendingSteerPopError::ActiveTurnNotSteerable { turn_kind }
+        );
+
+        sess.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    }
+}
+
+#[tokio::test]
+async fn pop_latest_pending_steer_only_removes_latest_steer() {
+    let (sess, tc, _rx) = make_session_and_context_with_rx().await;
+    sess.spawn_task(
+        Arc::clone(&tc),
+        vec![UserInput::Text {
+            text: "hello".to_string(),
+            text_elements: Vec::new(),
+        }],
+        NeverEndingTask {
+            kind: TaskKind::Regular,
+            listen_to_cancellation_token: false,
+        },
+    )
+    .await;
+
+    let generic_tail = ResponseInputItem::Message {
+        role: "user".to_string(),
+        content: vec![ContentItem::InputText {
+            text: "queued next-turn prompt".to_string(),
+        }],
+    };
+    let generic_middle = ResponseInputItem::Message {
+        role: "assistant".to_string(),
+        content: vec![ContentItem::InputText {
+            text: "mailbox item".to_string(),
+        }],
+    };
+    let older_steer = ResponseInputItem::from(vec![UserInput::Text {
+        text: "older steer".to_string(),
+        text_elements: Vec::new(),
+    }]);
+    let _newer_steer = ResponseInputItem::from(vec![UserInput::Text {
+        text: "newer steer".to_string(),
+        text_elements: Vec::new(),
+    }]);
+
+    sess.steer_input(
+        vec![UserInput::Text {
+            text: "older steer".to_string(),
+            text_elements: Vec::new(),
+        }],
+        Some(&tc.sub_id),
+    )
+    .await
+    .expect("older steer should be accepted");
+    sess.inject_response_items(vec![generic_middle.clone()])
+        .await
+        .expect("generic middle item should be injected");
+    sess.steer_input(
+        vec![UserInput::Text {
+            text: "newer steer".to_string(),
+            text_elements: Vec::new(),
+        }],
+        Some(&tc.sub_id),
+    )
+    .await
+    .expect("newer steer should be accepted");
+    sess.inject_response_items(vec![generic_tail.clone()])
+        .await
+        .expect("generic tail item should be injected");
+
+    let (turn_id, outcome) = sess
+        .pop_latest_pending_steer(Some(&tc.sub_id))
+        .await
+        .expect("latest steer should be removed");
+
+    assert_eq!(turn_id, tc.sub_id.clone());
+    assert_eq!(outcome, PendingSteerPopOutcome::Popped);
+    assert_eq!(
+        sess.get_pending_input().await,
+        vec![older_steer, generic_middle, generic_tail]
+    );
+}
+
+#[tokio::test]
+async fn pop_latest_pending_steer_returns_none_without_mutating_other_pending_input() {
+    let (sess, tc, _rx) = make_session_and_context_with_rx().await;
+    sess.spawn_task(
+        Arc::clone(&tc),
+        vec![UserInput::Text {
+            text: "hello".to_string(),
+            text_elements: Vec::new(),
+        }],
+        NeverEndingTask {
+            kind: TaskKind::Regular,
+            listen_to_cancellation_token: false,
+        },
+    )
+    .await;
+
+    let queued_item = ResponseInputItem::Message {
+        role: "user".to_string(),
+        content: vec![ContentItem::InputText {
+            text: "queued next-turn prompt".to_string(),
+        }],
+    };
+    sess.inject_response_items(vec![queued_item.clone()])
+        .await
+        .expect("queued item should be injected");
+
+    let (turn_id, outcome) = sess
+        .pop_latest_pending_steer(Some(&tc.sub_id))
+        .await
+        .expect("missing steer should be a no-op");
+
+    assert_eq!(turn_id, tc.sub_id.clone());
+    assert_eq!(outcome, PendingSteerPopOutcome::None);
+    assert_eq!(sess.get_pending_input().await, vec![queued_item]);
+}
+
+#[tokio::test]
 async fn prepend_pending_input_keeps_older_tail_ahead_of_newer_input() {
     let (sess, tc, _rx) = make_session_and_context_with_rx().await;
     let input = vec![UserInput::Text {

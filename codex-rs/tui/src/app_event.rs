@@ -124,6 +124,12 @@ pub(crate) enum AppEvent {
     /// bubbling channels through layers of widgets.
     CodexOp(Op),
 
+    /// Pop the latest same-turn steer from the active backend turn, then
+    /// restore its local draft back into the composer.
+    EditLatestPendingSteer {
+        thread_id: ThreadId,
+    },
+
     /// Kick off an asynchronous file search for the given query (text after
     /// the `@`). Previous searches may be cancelled by the app layer so there
     /// is at most one in-flight search.

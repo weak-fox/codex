@@ -101,11 +101,42 @@ pub(crate) struct TurnState {
     pending_user_input: HashMap<String, oneshot::Sender<RequestUserInputResponse>>,
     pending_elicitations: HashMap<(String, RequestId), oneshot::Sender<ElicitationResponse>>,
     pending_dynamic_tools: HashMap<String, oneshot::Sender<DynamicToolResponse>>,
-    pending_input: Vec<ResponseInputItem>,
+    pending_input: Vec<PendingInput>,
     mailbox_delivery_phase: MailboxDeliveryPhase,
     granted_permissions: Option<PermissionProfile>,
     pub(crate) tool_calls: u64,
     pub(crate) token_usage_at_turn_start: TokenUsage,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PendingInput {
+    pub(crate) item: ResponseInputItem,
+    source: PendingInputSource,
+}
+
+impl PendingInput {
+    fn new(item: ResponseInputItem, source: PendingInputSource) -> Self {
+        Self { item, source }
+    }
+
+    pub(crate) fn queued(item: ResponseInputItem) -> Self {
+        Self::new(item, PendingInputSource::Queued)
+    }
+
+    pub(crate) fn steer(item: ResponseInputItem) -> Self {
+        Self::new(item, PendingInputSource::Steer)
+    }
+
+    fn is_steer(&self) -> bool {
+        self.source == PendingInputSource::Steer
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum PendingInputSource {
+    #[default]
+    Queued,
+    Steer,
 }
 
 impl TurnState {
@@ -198,10 +229,20 @@ impl TurnState {
     }
 
     pub(crate) fn push_pending_input(&mut self, input: ResponseInputItem) {
-        self.pending_input.push(input);
+        self.pending_input.push(PendingInput::queued(input));
     }
 
+    pub(crate) fn push_pending_steer_input(&mut self, input: ResponseInputItem) {
+        self.pending_input.push(PendingInput::steer(input));
+    }
+
+    #[cfg(test)]
     pub(crate) fn prepend_pending_input(&mut self, mut input: Vec<ResponseInputItem>) {
+        let input = input.drain(..).map(PendingInput::queued).collect();
+        self.prepend_pending_input_entries(input);
+    }
+
+    pub(crate) fn prepend_pending_input_entries(&mut self, mut input: Vec<PendingInput>) {
         if input.is_empty() {
             return;
         }
@@ -211,6 +252,13 @@ impl TurnState {
     }
 
     pub(crate) fn take_pending_input(&mut self) -> Vec<ResponseInputItem> {
+        self.take_pending_input_entries()
+            .into_iter()
+            .map(|pending_input| pending_input.item)
+            .collect()
+    }
+
+    pub(crate) fn take_pending_input_entries(&mut self) -> Vec<PendingInput> {
         if self.pending_input.is_empty() {
             Vec::with_capacity(0)
         } else {
@@ -218,6 +266,14 @@ impl TurnState {
             std::mem::swap(&mut ret, &mut self.pending_input);
             ret
         }
+    }
+
+    pub(crate) fn pop_latest_pending_steer(&mut self) -> bool {
+        let Some(index) = self.pending_input.iter().rposition(PendingInput::is_steer) else {
+            return false;
+        };
+        self.pending_input.remove(index);
+        true
     }
 
     pub(crate) fn has_pending_input(&self) -> bool {

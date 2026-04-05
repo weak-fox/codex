@@ -62,6 +62,9 @@ use codex_app_server_protocol::TurnInterruptResponse;
 use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::TurnSteerParams;
+use codex_app_server_protocol::TurnSteerPopLatestOutcome;
+use codex_app_server_protocol::TurnSteerPopLatestParams;
+use codex_app_server_protocol::TurnSteerPopLatestResponse;
 use codex_app_server_protocol::TurnSteerResponse;
 use codex_core::config::Config;
 use codex_core::message_history;
@@ -488,6 +491,25 @@ impl AppServerSession {
                 },
             })
             .await
+    }
+
+    pub(crate) async fn turn_steer_pop_latest(
+        &mut self,
+        thread_id: ThreadId,
+        turn_id: String,
+    ) -> std::result::Result<TurnSteerPopLatestOutcome, TypedRequestError> {
+        let request_id = self.next_request_id();
+        let response: TurnSteerPopLatestResponse = self
+            .client
+            .request_typed(ClientRequest::TurnSteerPopLatest {
+                request_id,
+                params: TurnSteerPopLatestParams {
+                    thread_id: thread_id.to_string(),
+                    expected_turn_id: turn_id,
+                },
+            })
+            .await?;
+        Ok(response.outcome)
     }
 
     pub(crate) async fn thread_set_name(

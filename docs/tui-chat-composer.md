@@ -118,6 +118,27 @@ still available for `Ctrl+Y`. This supports flows where a user kills part of a d
 composer action such as changing reasoning level, and then yanks that text back into the cleared
 draft.
 
+### Editing queued drafts vs pending steers
+
+When a turn is already running, the TUI now exposes two distinct "bring it back into the composer"
+flows:
+
+- **Queued follow-up edit**: this is still the existing local-only shortcut for messages that have
+  not been accepted by core yet. It edits the latest ordinary queued draft first, then falls back
+  to the latest rejected steer. The terminal-specific bindings remain:
+  - `Alt+Up` on terminals that pass the chord through
+  - `Shift+Left` on Apple Terminal, Warp, VS Code integrated terminals, and tmux
+- **Pending steer edit**: this is a separate shortcut for the latest steer that was already
+  accepted by the backend but has not been applied yet. The TUI first asks the backend to remove
+  that pending steer, then restores the local draft back into the composer. The terminal-specific
+  bindings are:
+  - `Ctrl+Alt+Up` on terminals that pass the chord through
+  - `Shift+Right` on Apple Terminal, Warp, VS Code integrated terminals, and tmux
+
+Pending-steer editing is intentionally limited to the newest pending steer so the remaining
+same-turn steering order stays intact. Clearing the restored draft and not resubmitting it is the
+UI-level delete flow for a pending steer.
+
 ## Remote image rows (selection/deletion flow)
 
 Remote image URLs are shown as `[Image #N]` rows above the textarea, inside the same composer box.

@@ -290,6 +290,38 @@ fn queued_message_edit_binding_for_terminal(terminal_info: TerminalInfo) -> KeyB
     }
 }
 
+/// Choose the keybinding used to edit the most-recently submitted pending steer.
+///
+/// Most terminals get a distinct Ctrl+Alt+Up chord. Apple Terminal, Warp, VS
+/// Code integrated terminals, and tmux use Shift+Right so queued-message
+/// editing can keep its longstanding Shift+Left shortcut in those
+/// environments.
+fn pending_steer_edit_binding_for_terminal(terminal_info: TerminalInfo) -> KeyBinding {
+    if matches!(
+        terminal_info.multiplexer.as_ref(),
+        Some(Multiplexer::Tmux { .. })
+    ) {
+        return key_hint::shift(KeyCode::Right);
+    }
+
+    match terminal_info.name {
+        TerminalName::AppleTerminal | TerminalName::WarpTerminal | TerminalName::VsCode => {
+            key_hint::shift(KeyCode::Right)
+        }
+        TerminalName::Ghostty
+        | TerminalName::Iterm2
+        | TerminalName::WezTerm
+        | TerminalName::Kitty
+        | TerminalName::Alacritty
+        | TerminalName::Konsole
+        | TerminalName::GnomeTerminal
+        | TerminalName::Vte
+        | TerminalName::WindowsTerminal
+        | TerminalName::Dumb
+        | TerminalName::Unknown => key_hint::ctrl_alt(KeyCode::Up),
+    }
+}
+
 use crate::app_event::AppEvent;
 use crate::app_event::ConnectorsSnapshot;
 use crate::app_event::ExitMode;
@@ -867,6 +899,9 @@ pub(crate) struct ChatWidget {
     // When set, the next interrupt should resubmit all pending steers as one
     // fresh user turn instead of restoring them into the composer.
     submit_pending_steers_after_interrupt: bool,
+    /// Terminal-appropriate keybinding for popping the most-recently submitted
+    /// pending steer back into the composer.
+    pending_steer_edit_binding: KeyBinding,
     /// Terminal-appropriate keybinding for popping the most-recently queued
     /// message back into the composer.  Determined once at construction time via
     /// [`queued_message_edit_binding_for_terminal`] and propagated to
@@ -2469,6 +2504,12 @@ impl ChatWidget {
             .or_else(|| self.rejected_steers_queue.pop_back())
     }
 
+    fn has_pending_steers_for_edit(&self) -> bool {
+        !self.pending_steers.is_empty()
+            && self.bottom_pane.is_task_running()
+            && self.bottom_pane.no_modal_or_popup_active()
+    }
+
     pub(crate) fn enqueue_rejected_steer(&mut self) -> bool {
         let Some(pending_steer) = self.pending_steers.pop_front() else {
             tracing::warn!(
@@ -2480,6 +2521,24 @@ impl ChatWidget {
             .push_back(pending_steer.user_message);
         self.refresh_pending_input_preview();
         true
+    }
+
+    pub(crate) fn restore_latest_pending_steer_to_composer(&mut self) -> bool {
+        let Some(pending_steer) = self.pending_steers.pop_back() else {
+            tracing::warn!("received pending-steer pop response without a local pending steer");
+            return false;
+        };
+        self.restore_user_message_to_composer(pending_steer.user_message);
+        self.refresh_pending_input_preview();
+        self.request_redraw();
+        true
+    }
+
+    pub(crate) fn notify_latest_pending_steer_already_applied(&mut self) {
+        self.add_info_message(
+            "The latest pending steer was already applied.".to_string(),
+            /*hint*/ None,
+        );
     }
 
     #[cfg(test)]
@@ -4596,6 +4655,7 @@ impl ChatWidget {
         let active_cell = Some(Self::placeholder_session_header_cell(&config));
 
         let current_cwd = Some(config.cwd.to_path_buf());
+        let pending_steer_edit_binding = pending_steer_edit_binding_for_terminal(terminal_info());
         let queued_message_edit_binding = queued_message_edit_binding_for_terminal(terminal_info());
         let mut widget = Self {
             app_event_tx: app_event_tx.clone(),
@@ -4676,6 +4736,7 @@ impl ChatWidget {
             rejected_steers_queue: VecDeque::new(),
             pending_steers: VecDeque::new(),
             submit_pending_steers_after_interrupt: false,
+            pending_steer_edit_binding,
             queued_message_edit_binding,
             show_welcome_banner: is_first_run,
             startup_tooltip_override,
@@ -4731,6 +4792,9 @@ impl ChatWidget {
         widget.sync_fast_command_enabled();
         widget.sync_personality_command_enabled();
         widget.sync_plugins_command_enabled();
+        widget
+            .bottom_pane
+            .set_pending_steer_edit_binding(widget.pending_steer_edit_binding);
         widget
             .bottom_pane
             .set_queued_message_edit_binding(widget.queued_message_edit_binding);
@@ -4809,6 +4873,17 @@ impl ChatWidget {
                 self.quit_shortcut_key = None;
             }
             _ => {}
+        }
+
+        if key_event.kind == KeyEventKind::Press
+            && self.pending_steer_edit_binding.is_press(key_event)
+            && self.has_pending_steers_for_edit()
+        {
+            if let Some(thread_id) = self.thread_id {
+                self.app_event_tx
+                    .send(AppEvent::EditLatestPendingSteer { thread_id });
+            }
+            return;
         }
 
         if key_event.kind == KeyEventKind::Press

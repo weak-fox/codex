@@ -13,6 +13,8 @@ mod client_common;
 pub mod codex;
 mod realtime_context;
 mod realtime_conversation;
+pub use codex::PendingSteerPopError;
+pub use codex::PendingSteerPopOutcome;
 pub use codex::SteerInputError;
 mod codex_thread;
 mod compact_remote;
